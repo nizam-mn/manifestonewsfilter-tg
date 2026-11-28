@@ -102,6 +102,26 @@ async def start_http_health_server(port: int, rules_count: int) -> None:
         logger.warning("Could not bind HTTP server on port %d: %s. Continuing...", port, e)
 
 
+def normalize_target_variants(target: str) -> List[Union[int, str]]:
+    """Generate all variations of a channel target (title, bare ID, -100 ID, positive 100 ID)."""
+    target = target.strip()
+    variants: List[Union[int, str]] = [target, target.lower()]
+    clean = target.lstrip("-")
+
+    if clean.isdigit():
+        bare = clean[3:] if clean.startswith("100") and len(clean) > 5 else clean
+        try:
+            variants.append(int(f"-100{bare}"))
+            variants.append(int(bare))
+            variants.append(f"-100{bare}")
+            variants.append(f"100{bare}")
+            variants.append(bare)
+        except ValueError:
+            pass
+
+    return variants
+
+
 async def resolve_channel_entities(
     client: TelegramClient,
     targets: List[str],
@@ -109,25 +129,26 @@ async def resolve_channel_entities(
     """
     Resolve channel IDs or Channel Names into Telethon entity objects.
     Scans account dialogs so users can specify either numeric ID or exact channel title.
+    Handles any ID format: -100..., 100..., bare ID, or title.
     """
     resolved: Dict[int, Union[Channel, Chat]] = {}
     remaining_targets = set(targets)
 
-    # 1. Fast path: Direct numeric IDs
+    # 1. Fast path: Direct entity resolution
     for target in list(remaining_targets):
-        try:
-            numeric_id = int(target)
-            try:
-                entity = await client.get_entity(numeric_id)
-                resolved[entity.id] = entity
-                remaining_targets.remove(target)
-                logger.info("Resolved target ID '%s' -> %s (ID: %s)", target, getattr(entity, 'title', target), entity.id)
-            except Exception as e:
-                logger.debug("Direct get_entity(%s) failed: %s, will scan dialogs", numeric_id, e)
-        except ValueError:
-            pass
+        variants = normalize_target_variants(target)
+        for var in variants:
+            if isinstance(var, int):
+                try:
+                    entity = await client.get_entity(var)
+                    resolved[entity.id] = entity
+                    remaining_targets.remove(target)
+                    logger.info("Resolved channel '%s' -> Title: '%s' (ID: %s)", target, getattr(entity, 'title', target), entity.id)
+                    break
+                except Exception:
+                    pass
 
-    # 2. Dialog scan: Match by title or ID for private channels
+    # 2. Dialog scan: Match by title or any ID variation
     if remaining_targets:
         logger.info("Scanning your account's chats for: %s", list(remaining_targets))
         async for dialog in client.iter_dialogs():
@@ -135,25 +156,36 @@ async def resolve_channel_entities(
             if not isinstance(entity, (Channel, Chat)):
                 continue
 
-            entity_id_str = str(dialog.id)
-            entity_title_lower = dialog.name.strip().lower()
+            entity_id = entity.id
+            dialog_id = dialog.id
+            dialog_name_lower = dialog.name.strip().lower()
 
             for target in list(remaining_targets):
-                target_clean = target.strip()
-                if (
-                    target_clean == entity_id_str
-                    or target_clean == str(getattr(entity, "id", ""))
-                    or target_clean.lower() == entity_title_lower
-                ):
+                target_variants = normalize_target_variants(target)
+                matched = False
+
+                for var in target_variants:
+                    if isinstance(var, int) and (var == entity_id or var == dialog_id):
+                        matched = True
+                        break
+                    elif isinstance(var, str) and (
+                        var == str(entity_id)
+                        or var == str(dialog_id)
+                        or var == dialog_name_lower
+                    ):
+                        matched = True
+                        break
+
+                if matched:
                     resolved[entity.id] = entity
                     remaining_targets.remove(target)
-                    logger.info("Matched channel '%s' -> Title: '%s' (ID: %s)", target, dialog.name, dialog.id)
+                    logger.info("Matched channel '%s' -> Title: '%s' (ID: %s)", target, dialog.name, entity.id)
                     break
 
     if remaining_targets:
         logger.warning(
-            "⚠️ Warning: Could not find the following channel(s) in your account: %s. "
-            "Run 'python list_channels.py' to see all your channel names and IDs.",
+            "⚠️ Notice: Could not find channel(s): %s in your account. "
+            "(Make sure your Telegram account has joined this channel, or check the channel name/ID).",
             list(remaining_targets),
         )
 

@@ -152,8 +152,8 @@ def load_config() -> AppConfig:
 
     source_channel_1 = (os.getenv("SOURCE_CHANNEL_1") or os.getenv("SOURCE_GROUP_1_ID") or "").strip()
     source_channel_2 = (os.getenv("SOURCE_CHANNEL_2") or os.getenv("SOURCE_GROUP_2_ID") or "").strip()
-    if not source_channel_1 or not source_channel_2:
-        raise ValueError("Please provide SOURCE_CHANNEL_1 and SOURCE_CHANNEL_2 in your .env file.")
+    if not source_channel_1 and not source_channel_2:
+        raise ValueError("Please provide at least one source channel (SOURCE_CHANNEL_1) in your environment variables.")
 
     destination_chat = (os.getenv("DESTINATION_CHAT") or os.getenv("DESTINATION_CHAT_ID") or "me").strip()
     phone_number = os.getenv("PHONE_NUMBER", "").strip() or None
