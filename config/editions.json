@@ -1,0 +1,90 @@
+
+{
+  "_comment": "Manifesto newspaper edition matching configuration",
+  "editions": [
+    {
+      "id": "the_hindu_kozhikode",
+      "name": "The Hindu - Kozhikode",
+      "enabled": true,
+      "priority": 100,
+      "match_type": "regex",
+      "case_sensitive": false,
+      "patterns": [
+        "(THE[_\\s-]*)?HINDU.*(KOZHIKODE|CALICUT)",
+        "\\bTH\\b.*(KOZHIKODE|CALICUT)",
+        "(KOZHIKODE|CALICUT).*HINDU"
+      ],
+      "include_keywords": [],
+      "exclude_keywords": [
+        "SUPPLEMENT",
+        "WEEKLY",
+        "MAGAZINE"
+      ],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "the_hindu_kochi",
+      "name": "The Hindu - Kochi",
+      "enabled": true,
+      "priority": 90,
+      "match_type": "regex",
+      "patterns": [
+        "(THE[_\\s-]*)?HINDU.*(KOCHI|COCHIN|ERNAKULAM)",
+        "\\bTH\\b.*(KOCHI|COCHIN|ERNAKULAM)",
+        "(KOCHI|COCHIN|ERNAKULAM).*HINDU"
+      ],
+      "case_sensitive": false,
+      "include_keywords": [],
+      "exclude_keywords": [
+        "SUPPLEMENT",
+        "WEEKLY",
+        "MAGAZINE"
+      ],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "nie_kozhikode",
+      "name": "The New Indian Express - Kozhikode",
+      "enabled": true,
+      "priority": 100,
+      "match_type": "regex",
+      "patterns": [
+        "(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS.*(KOZHIKODE|CALICUT)",
+        "\\bNIE\\b.*(KOZHIKODE|CALICUT)",
+        "(KOZHIKODE|CALICUT).*\\bNIE\\b"
+      ],
+      "case_sensitive": false,
+      "include_keywords": [],
+      "exclude_keywords": [
+        "SUPPLEMENT",
+        "WEEKLY",
+        "MAGAZINE"
+      ],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "nie_kochi",
+      "name": "The New Indian Express - Kochi",
+      "enabled": true,
+      "priority": 90,
+      "match_type": "regex",
+      "patterns": [
+        "(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS.*(KOCHI|COCHIN|ERNAKULAM)",
+        "\\bNIE\\b.*(KOCHI|COCHIN|ERNAKULAM)",
+        "(KOCHI|COCHIN|ERNAKULAM).*\\bNIE\\b"
+      ],
+      "case_sensitive": false,
+      "include_keywords": [],
+      "exclude_keywords": [
+        "SUPPLEMENT",
+        "WEEKLY",
+        "MAGAZINE"
+      ],
+      "match_caption": true,
+      "source_groups": []
+    }
+  ]
+}

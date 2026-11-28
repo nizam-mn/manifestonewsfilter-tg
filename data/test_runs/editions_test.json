@@ -1,0 +1,35 @@
+{
+  "_comment": "Configure newspaper edition patterns below. Filenames and captions will be evaluated against these rules.",
+  "editions": [
+    {
+      "id": "hindustan_delhi",
+      "name": "Hindustan Times Delhi",
+      "enabled": false,
+      "match_type": "partial",
+      "patterns": [
+        "HT_DELHI"
+      ],
+      "case_sensitive": false,
+      "include_keywords": [],
+      "exclude_keywords": [],
+      "source_groups": [],
+      "match_caption": true,
+      "priority": 10
+    },
+    {
+      "id": "mint_national",
+      "name": "Mint National",
+      "enabled": true,
+      "match_type": "exact",
+      "patterns": [
+        "Mint_National.pdf"
+      ],
+      "case_sensitive": false,
+      "include_keywords": [],
+      "exclude_keywords": [],
+      "source_groups": [],
+      "match_caption": true,
+      "priority": 5
+    }
+  ]
+}

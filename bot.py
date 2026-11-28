@@ -1,0 +1,454 @@
+"""Main application entry point for Telegram Newspaper Edition Filter Userbot.
+
+Monitors private channels your account is a member of, filters PDF editions,
+and forwards matching editions to your Saved Messages or destination chat.
+Includes an embedded HTTP health-check server for Render / cloud deployment.
+"""
+
+import asyncio
+from datetime import datetime, timezone
+import html
+import json
+import logging
+import os
+import sys
+from typing import Dict, List, Optional, Union
+
+from telethon import TelegramClient, events
+from telethon.sessions import StringSession
+from telethon.tl.types import (
+    Channel,
+    Chat,
+    DocumentAttributeFilename,
+    MessageMediaDocument,
+)
+
+from config import AppConfig, load_config, load_editions_config
+from database import Database
+from filters import FilterEngine, is_pdf
+from logger import setup_logger
+
+logger = logging.getLogger("newsbot")
+
+
+def get_filename_from_message(message: events.NewMessage.Event) -> Optional[str]:
+    """Extract original filename from Telethon message document attributes."""
+    if not getattr(message, "document", None):
+        return None
+
+    # Try Telethon's built-in file.name attribute
+    if getattr(message, "file", None) and getattr(message.file, "name", None):
+        return message.file.name
+
+    # Inspect document attributes for DocumentAttributeFilename
+    for attr in getattr(message.document, "attributes", []):
+        if isinstance(attr, DocumentAttributeFilename):
+            return attr.file_name
+
+    return None
+
+
+def format_delivery_caption(
+    edition_name: str,
+    source_label: str,
+    filename: Optional[str],
+) -> str:
+    """Format clean notification caption attached to delivered newspaper PDF."""
+    file_display = html.escape(filename) if filename else "Document.pdf"
+    return (
+        "📰 <b>Newspaper Edition Received</b>\n\n"
+        f"<b>Edition:</b> {html.escape(edition_name)}\n"
+        f"<b>Source:</b> {html.escape(source_label)}\n"
+        f"<b>File:</b> {file_display}"
+    )
+
+
+async def start_http_health_server(port: int, rules_count: int) -> None:
+    """
+    Lightweight zero-dependency HTTP health check server.
+    Render, UptimeRobot, or Cron-Job pings this endpoint to keep the service alive.
+    """
+    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            line = await reader.readline()
+            response_body = json.dumps({
+                "status": "healthy",
+                "service": "newsbot-filter",
+                "rules_active": rules_count,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+            response = (
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(response_body)}\r\n"
+                "Connection: close\r\n\r\n"
+                f"{response_body}"
+            )
+            writer.write(response.encode("utf-8"))
+            await writer.drain()
+        except Exception as e:
+            logger.debug("HTTP ping error: %s", e)
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    try:
+        server = await asyncio.start_server(handle_client, "0.0.0.0", port)
+        logger.info("🌐 HTTP Healthcheck Server listening on port %d (for Render / UptimeRobot pings)", port)
+    except Exception as e:
+        logger.warning("Could not bind HTTP server on port %d: %s. Continuing...", port, e)
+
+
+async def resolve_channel_entities(
+    client: TelegramClient,
+    targets: List[str],
+) -> Dict[int, Union[Channel, Chat]]:
+    """
+    Resolve channel IDs or Channel Names into Telethon entity objects.
+    Scans account dialogs so users can specify either numeric ID or exact channel title.
+    """
+    resolved: Dict[int, Union[Channel, Chat]] = {}
+    remaining_targets = set(targets)
+
+    # 1. Fast path: Direct numeric IDs
+    for target in list(remaining_targets):
+        try:
+            numeric_id = int(target)
+            try:
+                entity = await client.get_entity(numeric_id)
+                resolved[entity.id] = entity
+                remaining_targets.remove(target)
+                logger.info("Resolved target ID '%s' -> %s (ID: %s)", target, getattr(entity, 'title', target), entity.id)
+            except Exception as e:
+                logger.debug("Direct get_entity(%s) failed: %s, will scan dialogs", numeric_id, e)
+        except ValueError:
+            pass
+
+    # 2. Dialog scan: Match by title or ID for private channels
+    if remaining_targets:
+        logger.info("Scanning your account's chats for: %s", list(remaining_targets))
+        async for dialog in client.iter_dialogs():
+            entity = dialog.entity
+            if not isinstance(entity, (Channel, Chat)):
+                continue
+
+            entity_id_str = str(dialog.id)
+            entity_title_lower = dialog.name.strip().lower()
+
+            for target in list(remaining_targets):
+                target_clean = target.strip()
+                if (
+                    target_clean == entity_id_str
+                    or target_clean == str(getattr(entity, "id", ""))
+                    or target_clean.lower() == entity_title_lower
+                ):
+                    resolved[entity.id] = entity
+                    remaining_targets.remove(target)
+                    logger.info("Matched channel '%s' -> Title: '%s' (ID: %s)", target, dialog.name, dialog.id)
+                    break
+
+    if remaining_targets:
+        logger.warning(
+            "⚠️ Warning: Could not find the following channel(s) in your account: %s. "
+            "Run 'python list_channels.py' to see all your channel names and IDs.",
+            list(remaining_targets),
+        )
+
+    return resolved
+
+
+async def process_and_deliver_message(
+    client: TelegramClient,
+    message: events.NewMessage.Event,
+    chat_id: int,
+    source_title: str,
+    filter_engine: FilterEngine,
+    db: Database,
+    destination_entity: object,
+    allow_cross_source: bool,
+) -> bool:
+    """Evaluate, deduplicate, and deliver a single message document."""
+    if not getattr(message, "media", None):
+        return False
+
+    if not isinstance(message.media, MessageMediaDocument) or not message.document:
+        return False
+
+    filename = get_filename_from_message(message) or ""
+    mime_type = getattr(message.document, "mime_type", "") or ""
+    caption = message.message or message.raw_text or ""
+
+    if not is_pdf(filename, mime_type):
+        return False
+
+    # Check match against edition rules
+    match = filter_engine.match(filename=filename, caption=caption, source_chat_id=chat_id)
+    if not match:
+        return False
+
+    file_unique_id = str(message.document.id)
+    is_duplicate = await db.is_already_processed(
+        file_unique_id=file_unique_id,
+        edition_id=match.edition.id,
+        source_chat_id=chat_id,
+        source_message_id=message.id,
+        allow_cross_source=allow_cross_source,
+    )
+
+    if is_duplicate:
+        logger.debug("Duplicate skipped: Edition '%s' (file ID: %s)", match.edition.name, file_unique_id)
+        return False
+
+    logger.info(
+        "Match found! Delivering '%s' (file: %s) from '%s' via %s...",
+        match.edition.name,
+        filename,
+        source_title,
+        match.matched_on,
+    )
+
+    delivery_caption = format_delivery_caption(
+        edition_name=match.edition.name,
+        source_label=source_title,
+        filename=filename,
+    )
+
+    delivery_success = False
+    error_msg: Optional[str] = None
+
+    # Method 1: Send file with caption
+    try:
+        await client.send_file(
+            destination_entity,
+            message.media,
+            caption=delivery_caption,
+            parse_mode="html",
+        )
+        delivery_success = True
+    except Exception as err1:
+        logger.warning("Direct send_file failed: %s. Attempting forward...", err1)
+        # Method 2: Forward original message
+        try:
+            await client.forward_messages(destination_entity, message)
+            await client.send_message(destination_entity, delivery_caption, parse_mode="html")
+            delivery_success = True
+        except Exception as err2:
+            logger.warning("Forward failed: %s. Attempting stream copy...", err2)
+            temp_file = None
+            try:
+                temp_file = await message.download_media(file="data/")
+                if temp_file and os.path.exists(temp_file):
+                    await client.send_file(
+                        destination_entity,
+                        temp_file,
+                        caption=delivery_caption,
+                        parse_mode="html",
+                    )
+                    delivery_success = True
+            except Exception as err3:
+                error_msg = f"All delivery methods failed: {err1} | {err2} | {err3}"
+                logger.error(error_msg)
+            finally:
+                if temp_file and os.path.exists(temp_file):
+                    try:
+                        os.remove(temp_file)
+                    except OSError:
+                        pass
+
+    status = "DELIVERED" if delivery_success else "FAILED"
+    try:
+        await db.record_delivery(
+            file_unique_id=file_unique_id,
+            source_chat_id=chat_id,
+            source_message_id=message.id,
+            destination_chat_id=getattr(destination_entity, "user_id", 0) or 0,
+            edition_id=match.edition.id,
+            edition_name=match.edition.name,
+            filename=filename,
+            file_size=getattr(message.document, "size", 0),
+            status=status,
+            error_message=error_msg,
+        )
+    except Exception as db_err:
+        logger.error("Database record error: %s", db_err)
+
+    return delivery_success
+
+
+async def catch_up_recent_messages(
+    client: TelegramClient,
+    channel_entities: Dict[int, Union[Channel, Chat]],
+    monitored_titles: Dict[int, str],
+    filter_engine: FilterEngine,
+    db: Database,
+    destination_entity: object,
+    allow_cross_source: bool,
+    limit: int = 25,
+) -> None:
+    """Scan recent messages from each channel on startup to catch earlier editions."""
+    logger.info("🔍 Running startup catch-up scan on recent channel messages...")
+    total_caught = 0
+
+    for chat_id, entity in channel_entities.items():
+        source_title = monitored_titles.get(chat_id, str(chat_id))
+        try:
+            async for message in client.iter_messages(entity, limit=limit):
+                delivered = await process_and_deliver_message(
+                    client=client,
+                    message=message,
+                    chat_id=chat_id,
+                    source_title=source_title,
+                    filter_engine=filter_engine,
+                    db=db,
+                    destination_entity=destination_entity,
+                    allow_cross_source=allow_cross_source,
+                )
+                if delivered:
+                    total_caught += 1
+        except Exception as e:
+            logger.warning("Catch-up scan error for '%s': %s", source_title, e)
+
+    if total_caught > 0:
+        logger.info("✅ Startup catch-up complete: Delivered %d newspaper editions from earlier!", total_caught)
+    else:
+        logger.info("Startup catch-up complete: All recent editions are already up to date.")
+
+
+async def run_bot() -> None:
+    """Bootstrap and execute the Telegram Userbot listener."""
+    # 1. Load application configuration
+    try:
+        app_config: AppConfig = load_config()
+    except Exception as e:
+        print(f"❌ Configuration Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    # 2. Configure logging
+    setup_logger(
+        name="newsbot",
+        log_level=app_config.log_level,
+        log_file="data/newsbot.log",
+    )
+    logger.info("Initializing Telegram Newspaper Edition Filter Userbot...")
+
+    # 3. Load edition rules from editions.json
+    try:
+        rules = load_editions_config(app_config.editions_config_path)
+        logger.info(
+            "Loaded %d edition rules from %s (%d active)",
+            len(rules),
+            app_config.editions_config_path,
+            sum(1 for r in rules if r.enabled),
+        )
+    except Exception as e:
+        logger.critical("Failed to load edition rules: %s", e)
+        sys.exit(1)
+
+    filter_engine = FilterEngine(rules)
+
+    # 4. Initialize SQLite Database
+    db = Database(app_config.database_path)
+    try:
+        await db.init_db()
+        logger.info("Database initialized successfully at %s", app_config.database_path)
+    except Exception as e:
+        logger.critical("Database initialization failed: %s", e)
+        sys.exit(1)
+
+    # 5. Initialize Telethon Client (StringSession if provided, else file session)
+    if app_config.tg_session_string:
+        logger.info("Using TG_SESSION_STRING from environment (Cloud / Render mode)")
+        session = StringSession(app_config.tg_session_string)
+    else:
+        logger.info("Using local file session at %s", app_config.session_name)
+        os.makedirs(os.path.dirname(os.path.abspath(app_config.session_name)), exist_ok=True)
+        session = app_config.session_name
+
+    client = TelegramClient(
+        session,
+        app_config.tg_api_id,
+        app_config.tg_api_hash,
+    )
+
+    logger.info("Connecting to Telegram...")
+    if app_config.phone_number:
+        await client.start(phone=app_config.phone_number)
+    else:
+        await client.start()
+
+    me = await client.get_me()
+    logger.info("Logged in as: %s (@%s, ID: %s)", me.first_name, me.username or "None", me.id)
+
+    # 6. Resolve Monitored Source Channels
+    channel_entities = await resolve_channel_entities(client, app_config.all_source_channels)
+    if not channel_entities:
+        logger.error("No source channels could be resolved! Please verify your .env channel IDs/names.")
+        sys.exit(1)
+
+    monitored_ids = list(channel_entities.keys())
+    monitored_titles = {
+        cid: getattr(ent, "title", str(cid)) for cid, ent in channel_entities.items()
+    }
+    logger.info("Monitoring %d channels: %s", len(monitored_ids), monitored_titles)
+
+    # Resolve destination entity ('me' = Saved Messages, or a specific channel/chat ID)
+    try:
+        dest_target = int(app_config.destination_chat) if app_config.destination_chat.lstrip("-").isdigit() else app_config.destination_chat
+        destination_entity = await client.get_input_entity(dest_target)
+        dest_display = "Saved Messages" if app_config.destination_chat == "me" else str(app_config.destination_chat)
+        logger.info("Destination configured: %s", dest_display)
+    except Exception as e:
+        logger.error("Failed to resolve destination '%s': %s. Defaulting to 'Saved Messages' ('me').", app_config.destination_chat, e)
+        destination_entity = await client.get_input_entity("me")
+
+    # 7. Start HTTP Health Check Server (Render requirement)
+    await start_http_health_server(port=app_config.port, rules_count=len(rules))
+
+    # 8. Startup Catch-up Scan (catch any paper uploaded while offline)
+    await catch_up_recent_messages(
+        client=client,
+        channel_entities=channel_entities,
+        monitored_titles=monitored_titles,
+        filter_engine=filter_engine,
+        db=db,
+        destination_entity=destination_entity,
+        allow_cross_source=app_config.allow_duplicate_across_sources,
+        limit=20,
+    )
+
+    # 9. Register Live Message Handler
+    @client.on(events.NewMessage(chats=monitored_ids))
+    async def handle_new_post(event: events.NewMessage.Event) -> None:
+        source_title = monitored_titles.get(event.chat_id, f"Channel ({event.chat_id})")
+        await process_and_deliver_message(
+            client=client,
+            message=event.message,
+            chat_id=event.chat_id,
+            source_title=source_title,
+            filter_engine=filter_engine,
+            db=db,
+            destination_entity=destination_entity,
+            allow_cross_source=app_config.allow_duplicate_across_sources,
+        )
+
+    logger.info("=" * 60)
+    logger.info("🟢 Bot is now running and listening for PDF uploads 24/7!")
+    logger.info("Matched editions will be sent directly to your destination.")
+    logger.info("=" * 60)
+
+    await client.run_until_disconnected()
+
+
+def main() -> None:
+    """Entry point wrapper."""
+    try:
+        asyncio.run(run_bot())
+    except (KeyboardInterrupt, SystemExit):
+        print("\nBot stopped cleanly.")
+
+
+if __name__ == "__main__":
+    main()
