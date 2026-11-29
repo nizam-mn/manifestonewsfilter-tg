@@ -409,10 +409,21 @@ async def run_bot() -> None:
     )
 
     logger.info("Connecting to Telegram...")
-    if app_config.phone_number:
-        await client.start(phone=app_config.phone_number)
-    else:
-        await client.start()
+    await client.connect()
+
+    if not await client.is_user_authorized():
+        if app_config.tg_session_string:
+            logger.critical(
+                "❌ Fatal: The TG_SESSION_STRING provided in Render is not authorized or has expired. "
+                "Please update TG_SESSION_STRING in Render's Environment settings."
+            )
+            sys.exit(1)
+        else:
+            logger.info("Session not authorized. Starting interactive login...")
+            if app_config.phone_number:
+                await client.start(phone=app_config.phone_number)
+            else:
+                await client.start()
 
     me = await client.get_me()
     logger.info("Logged in as: %s (@%s, ID: %s)", me.first_name, me.username or "None", me.id)
