@@ -63,28 +63,28 @@ def format_delivery_caption(
     )
 
 
-async def start_http_health_server(port: int, rules_count: int) -> None:
+async def start_http_health_server(port: int) -> None:
     """
     Lightweight zero-dependency HTTP health check server.
     Render, UptimeRobot, or Cron-Job pings this endpoint to keep the service alive.
+    Returns a minimal 2-byte 'OK' response to avoid any response-size limits.
     """
     async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            line = await reader.readline()
-            response_body = json.dumps({
-                "status": "healthy",
-                "service": "newsbot-filter",
-                "rules_active": rules_count,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            })
+            # Drain HTTP request lines/headers until empty line
+            while True:
+                line = await reader.readline()
+                if not line or line in (b"\r\n", b"\n", b""):
+                    break
+
             response = (
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: application/json\r\n"
-                f"Content-Length: {len(response_body)}\r\n"
-                "Connection: close\r\n\r\n"
-                f"{response_body}"
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/plain; charset=utf-8\r\n"
+                b"Content-Length: 2\r\n"
+                b"Connection: close\r\n\r\n"
+                b"OK"
             )
-            writer.write(response.encode("utf-8"))
+            writer.write(response)
             await writer.drain()
         except Exception as e:
             logger.debug("HTTP ping error: %s", e)
@@ -97,7 +97,7 @@ async def start_http_health_server(port: int, rules_count: int) -> None:
 
     try:
         server = await asyncio.start_server(handle_client, "0.0.0.0", port)
-        logger.info("🌐 HTTP Healthcheck Server listening on port %d (for Render / UptimeRobot pings)", port)
+        logger.info("🌐 HTTP Healthcheck Server listening on port %d (for Render / Cron-Job pings)", port)
     except Exception as e:
         logger.warning("Could not bind HTTP server on port %d: %s. Continuing...", port, e)
 
@@ -366,7 +366,10 @@ async def run_bot() -> None:
     )
     logger.info("Initializing Telegram Newspaper Edition Filter Userbot...")
 
-    # 3. Load edition rules from editions.json
+    # 3. Start HTTP Health Check Server immediately (Render requirement)
+    await start_http_health_server(port=app_config.port)
+
+    # 4. Load edition rules from editions.json
     try:
         rules = load_editions_config(app_config.editions_config_path)
         logger.info(
@@ -435,9 +438,6 @@ async def run_bot() -> None:
     except Exception as e:
         logger.error("Failed to resolve destination '%s': %s. Defaulting to 'Saved Messages' ('me').", app_config.destination_chat, e)
         destination_entity = await client.get_input_entity("me")
-
-    # 7. Start HTTP Health Check Server (Render requirement)
-    await start_http_health_server(port=app_config.port, rules_count=len(rules))
 
     # 8. Startup Catch-up Scan (catch any paper uploaded while offline)
     await catch_up_recent_messages(
