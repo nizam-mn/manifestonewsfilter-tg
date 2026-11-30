@@ -440,15 +440,46 @@ async def run_bot() -> None:
     }
     logger.info("Monitoring %d channels: %s", len(monitored_ids), monitored_titles)
 
-    # Resolve destination entity ('me' = Saved Messages, or a specific channel/chat ID)
-    try:
-        dest_target = int(app_config.destination_chat) if app_config.destination_chat.lstrip("-").isdigit() else app_config.destination_chat
-        destination_entity = await client.get_input_entity(dest_target)
-        dest_display = "Saved Messages" if app_config.destination_chat == "me" else str(app_config.destination_chat)
-        logger.info("Destination configured: %s", dest_display)
-    except Exception as e:
-        logger.error("Failed to resolve destination '%s': %s. Defaulting to 'Saved Messages' ('me').", app_config.destination_chat, e)
+    # Resolve destination entity ('me' = Saved Messages, or a specific channel/chat ID/title)
+    destination_entity = None
+    dest_str = app_config.destination_chat.strip()
+
+    if dest_str.lower() in ("me", "self", "saved", "saved messages"):
         destination_entity = await client.get_input_entity("me")
+        logger.info("Destination configured: Saved Messages ('me')")
+    else:
+        dest_variants = normalize_target_variants(dest_str)
+        # Try direct resolution
+        for var in dest_variants:
+            try:
+                destination_entity = await client.get_input_entity(var)
+                logger.info("Destination configured: %s (Resolved via %s)", getattr(destination_entity, 'title', dest_str), var)
+                break
+            except Exception:
+                pass
+
+        # Try dialog scan if direct resolution failed
+        if not destination_entity:
+            async for dialog in client.iter_dialogs():
+                d_id = dialog.id
+                d_name_lower = dialog.name.strip().lower()
+                for var in dest_variants:
+                    if (
+                        (isinstance(var, int) and var in (d_id, dialog.entity.id))
+                        or (isinstance(var, str) and (var in (str(d_id), str(dialog.entity.id)) or var == d_name_lower))
+                    ):
+                        try:
+                            destination_entity = await client.get_input_entity(dialog.entity)
+                            logger.info("Destination configured: '%s' (ID: %s)", dialog.name, dialog.id)
+                            break
+                        except Exception:
+                            pass
+                if destination_entity:
+                    break
+
+        if not destination_entity:
+            logger.warning("Could not resolve destination '%s'. Defaulting to 'Saved Messages' ('me').", dest_str)
+            destination_entity = await client.get_input_entity("me")
 
     # 8. Startup Catch-up Scan (catch any paper uploaded while offline)
     await catch_up_recent_messages(
