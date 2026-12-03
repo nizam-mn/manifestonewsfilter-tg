@@ -15,11 +15,7 @@
         "(KOZHIKODE|CALICUT).*HINDU"
       ],
       "include_keywords": [],
-      "exclude_keywords": [
-        "SUPPLEMENT",
-        "WEEKLY",
-        "MAGAZINE"
-      ],
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
       "match_caption": true,
       "source_groups": []
     },
@@ -36,11 +32,25 @@
       ],
       "case_sensitive": false,
       "include_keywords": [],
-      "exclude_keywords": [
-        "SUPPLEMENT",
-        "WEEKLY",
-        "MAGAZINE"
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "the_hindu_international",
+      "name": "The Hindu - International Edition",
+      "enabled": true,
+      "priority": 80,
+      "match_type": "regex",
+      "case_sensitive": false,
+      "patterns": [
+        "(THE[_\\s-]*)?HINDU.*INTERNATIONAL",
+        "INTERNATIONAL.*HINDU",
+        "\\bTH\\b.*INTERNATIONAL",
+        "INTERNATIONAL[_\\s-]*EDITION"
       ],
+      "include_keywords": [],
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
       "match_caption": true,
       "source_groups": []
     },
@@ -50,18 +60,14 @@
       "enabled": true,
       "priority": 100,
       "match_type": "regex",
+      "case_sensitive": false,
       "patterns": [
         "(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS.*(KOZHIKODE|CALICUT)",
         "\\bNIE\\b.*(KOZHIKODE|CALICUT)",
         "(KOZHIKODE|CALICUT).*\\bNIE\\b"
       ],
-      "case_sensitive": false,
       "include_keywords": [],
-      "exclude_keywords": [
-        "SUPPLEMENT",
-        "WEEKLY",
-        "MAGAZINE"
-      ],
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
       "match_caption": true,
       "source_groups": []
     },
@@ -71,18 +77,68 @@
       "enabled": true,
       "priority": 90,
       "match_type": "regex",
+      "case_sensitive": false,
       "patterns": [
         "(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS.*(KOCHI|COCHIN|ERNAKULAM)",
         "\\bNIE\\b.*(KOCHI|COCHIN|ERNAKULAM)",
         "(KOCHI|COCHIN|ERNAKULAM).*\\bNIE\\b"
       ],
-      "case_sensitive": false,
       "include_keywords": [],
-      "exclude_keywords": [
-        "SUPPLEMENT",
-        "WEEKLY",
-        "MAGAZINE"
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "manorama_malappuram",
+      "name": "Malayala Manorama - Malappuram",
+      "enabled": true,
+      "priority": 100,
+      "match_type": "regex",
+      "case_sensitive": false,
+      "patterns": [
+        "(മലയാള[_\\s-]*)?മനോരമ.*മലപ്പുറം",
+        "മലപ്പുറം.*(മലയാള[_\\s-]*)?മനോരമ",
+        "(MALAYALA[_\\s-]*)?MANORAMA.*MALAP+URAM",
+        "MALAP+URAM.*(MALAYALA[_\\s-]*)?MANORAMA"
       ],
+      "include_keywords": [],
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "deshabhimani_malappuram",
+      "name": "Deshabhimani - Malappuram",
+      "enabled": true,
+      "priority": 100,
+      "match_type": "regex",
+      "case_sensitive": false,
+      "patterns": [
+        "ദേശാഭിമാനി.*മലപ്പുറം",
+        "മലപ്പുറം.*ദേശാഭിമാനി",
+        "DESH?ABHIMANI.*MALAP+URAM",
+        "MALAP+URAM.*DESH?ABHIMANI"
+      ],
+      "include_keywords": [],
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
+      "match_caption": true,
+      "source_groups": []
+    },
+    {
+      "id": "mathrubhumi_malappuram",
+      "name": "Mathrubhumi - Malappuram",
+      "enabled": true,
+      "priority": 100,
+      "match_type": "regex",
+      "case_sensitive": false,
+      "patterns": [
+        "മാതൃഭൂമി.*മലപ്പുറം",
+        "മലപ്പുറം.*മാതൃഭൂമി",
+        "MATHRUBH(U|OO)MI.*MALAP+URAM",
+        "MALAP+URAM.*MATHRUBH(U|OO)MI"
+      ],
+      "include_keywords": [],
+      "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
       "match_caption": true,
       "source_groups": []
     }

@@ -14,7 +14,7 @@ import os
 import sys
 from typing import Dict, List, Optional, Union
 
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, utils
 from telethon.sessions import StringSession
 from telethon.tl.types import (
     Channel,
@@ -29,7 +29,6 @@ from filters import FilterEngine, is_pdf
 from logger import setup_logger
 
 logger = logging.getLogger("newsbot")
-
 
 def get_filename_from_message(message: events.NewMessage.Event) -> Optional[str]:
     """Extract original filename from Telethon message document attributes."""
@@ -46,6 +45,12 @@ def get_filename_from_message(message: events.NewMessage.Event) -> Optional[str]
             return attr.file_name
 
     return None
+
+
+def extract_newspaper_name(edition_name: str) -> str:
+    """Extract uppercase newspaper name from edition label (e.g. 'The Hindu - Kochi' -> 'THE HINDU')."""
+    base = edition_name.split(" - ")[0].strip() if " - " in edition_name else edition_name.strip()
+    return base.upper()
 
 
 def format_delivery_caption(
@@ -201,6 +206,7 @@ async def process_and_deliver_message(
     db: Database,
     destination_entity: object,
     allow_cross_source: bool,
+    delivery_state: Optional[Dict[str, object]] = None,
 ) -> bool:
     """Evaluate, deduplicate, and deliver a single message document."""
     if not getattr(message, "media", None):
@@ -247,48 +253,71 @@ async def process_and_deliver_message(
         source_label=source_title,
         filename=filename,
     )
+    newspaper_name = extract_newspaper_name(match.edition.name)
+    header_key = (newspaper_name, datetime.now(timezone.utc).date().isoformat())
 
-    delivery_success = False
-    error_msg: Optional[str] = None
-
-    # Method 1: Send file with caption
-    try:
-        await client.send_file(
-            destination_entity,
-            message.media,
-            caption=delivery_caption,
-            parse_mode="html",
-        )
-        delivery_success = True
-    except Exception as err1:
-        logger.warning("Direct send_file failed: %s. Attempting forward...", err1)
-        # Method 2: Forward original message
-        try:
-            await client.forward_messages(destination_entity, message)
-            await client.send_message(destination_entity, delivery_caption, parse_mode="html")
-            delivery_success = True
-        except Exception as err2:
-            logger.warning("Forward failed: %s. Attempting stream copy...", err2)
-            temp_file = None
+    async def _deliver() -> tuple[bool, Optional[str]]:
+        if delivery_state is not None and delivery_state.get("last_header") != header_key:
             try:
-                temp_file = await message.download_media(file="data/")
-                if temp_file and os.path.exists(temp_file):
-                    await client.send_file(
-                        destination_entity,
-                        temp_file,
-                        caption=delivery_caption,
-                        parse_mode="html",
-                    )
-                    delivery_success = True
-            except Exception as err3:
-                error_msg = f"All delivery methods failed: {err1} | {err2} | {err3}"
-                logger.error(error_msg)
-            finally:
-                if temp_file and os.path.exists(temp_file):
-                    try:
-                        os.remove(temp_file)
-                    except OSError:
-                        pass
+                await client.send_message(
+                    destination_entity,
+                    f"<b>{html.escape(newspaper_name)}</b>",
+                    parse_mode="html",
+                )
+            except Exception as hdr_err:
+                logger.warning("Failed to send newspaper header '%s': %s", newspaper_name, hdr_err)
+
+        # Method 1: Send file with caption
+        try:
+            await client.send_file(
+                destination_entity,
+                message.media,
+                caption=delivery_caption,
+                parse_mode="html",
+            )
+            return True, None
+        except Exception as err1:
+            logger.warning("Direct send_file failed: %s. Attempting forward...", err1)
+            # Method 2: Forward original message
+            try:
+                await client.forward_messages(destination_entity, message)
+                await client.send_message(destination_entity, delivery_caption, parse_mode="html")
+                return True, None
+            except Exception as err2:
+                logger.warning("Forward failed: %s. Attempting stream copy...", err2)
+                temp_file = None
+                try:
+                    temp_file = await message.download_media(file="data/")
+                    if temp_file and os.path.exists(temp_file):
+                        await client.send_file(
+                            destination_entity,
+                            temp_file,
+                            caption=delivery_caption,
+                            parse_mode="html",
+                        )
+                        return True, None
+                except Exception as err3:
+                    err_msg = f"All delivery methods failed: {err1} | {err2} | {err3}"
+                    logger.error(err_msg)
+                    return False, err_msg
+                finally:
+                    if temp_file and os.path.exists(temp_file):
+                        try:
+                            os.remove(temp_file)
+                        except OSError:
+                            pass
+                return False, f"Direct and forward failed: {err1} | {err2}"
+
+    lock = delivery_state.get("lock") if delivery_state is not None else None
+    if isinstance(lock, asyncio.Lock):
+        async with lock:
+            delivery_success, error_msg = await _deliver()
+            if delivery_success and delivery_state is not None:
+                delivery_state["last_header"] = header_key
+    else:
+        delivery_success, error_msg = await _deliver()
+        if delivery_success and delivery_state is not None:
+            delivery_state["last_header"] = header_key
 
     status = "DELIVERED" if delivery_success else "FAILED"
     try:
@@ -318,6 +347,7 @@ async def catch_up_recent_messages(
     db: Database,
     destination_entity: object,
     allow_cross_source: bool,
+    delivery_state: Optional[Dict[str, object]] = None,
     limit: int = 25,
 ) -> None:
     """Scan recent messages from each channel on startup to catch earlier editions."""
@@ -327,7 +357,8 @@ async def catch_up_recent_messages(
     for chat_id, entity in channel_entities.items():
         source_title = monitored_titles.get(chat_id, str(chat_id))
         try:
-            async for message in client.iter_messages(entity, limit=limit):
+            recent_messages = await client.get_messages(entity, limit=limit)
+            for message in reversed(recent_messages):
                 delivered = await process_and_deliver_message(
                     client=client,
                     message=message,
@@ -337,6 +368,7 @@ async def catch_up_recent_messages(
                     db=db,
                     destination_entity=destination_entity,
                     allow_cross_source=allow_cross_source,
+                    delivery_state=delivery_state,
                 )
                 if delivered:
                     total_caught += 1
@@ -481,6 +513,11 @@ async def run_bot() -> None:
             logger.warning("Could not resolve destination '%s'. Defaulting to 'Saved Messages' ('me').", dest_str)
             destination_entity = await client.get_input_entity("me")
 
+    delivery_state: Dict[str, object] = {
+        "lock": asyncio.Lock(),
+        "last_header": None,
+    }
+
     # 8. Startup Catch-up Scan (catch any paper uploaded while offline)
     await catch_up_recent_messages(
         client=client,
@@ -490,13 +527,20 @@ async def run_bot() -> None:
         db=db,
         destination_entity=destination_entity,
         allow_cross_source=app_config.allow_duplicate_across_sources,
+        delivery_state=delivery_state,
         limit=20,
     )
 
     # 9. Register Live Message Handler
     @client.on(events.NewMessage(chats=monitored_ids))
     async def handle_new_post(event: events.NewMessage.Event) -> None:
-        source_title = monitored_titles.get(event.chat_id, f"Channel ({event.chat_id})")
+        raw_chat_id, _ = utils.resolve_id(event.chat_id)
+        source_title = (
+            monitored_titles.get(event.chat_id)
+            or monitored_titles.get(raw_chat_id)
+            or getattr(event.chat, "title", None)
+            or f"Channel ({event.chat_id})"
+        )
         await process_and_deliver_message(
             client=client,
             message=event.message,
@@ -506,6 +550,7 @@ async def run_bot() -> None:
             db=db,
             destination_entity=destination_entity,
             allow_cross_source=app_config.allow_duplicate_across_sources,
+            delivery_state=delivery_state,
         )
 
     logger.info("=" * 60)
