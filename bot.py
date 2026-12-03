@@ -6,7 +6,7 @@ Includes an embedded HTTP health-check server for Render / cloud deployment.
 """
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import json
 import logging
@@ -15,6 +15,7 @@ import sys
 from typing import Dict, List, Optional, Union
 
 from telethon import TelegramClient, events, utils
+from telethon.errors import MessageNotModifiedError
 from telethon.sessions import StringSession
 from telethon.tl.types import (
     Channel,
@@ -47,10 +48,142 @@ def get_filename_from_message(message: events.NewMessage.Event) -> Optional[str]
     return None
 
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
 def extract_newspaper_name(edition_name: str) -> str:
     """Extract uppercase newspaper name from edition label (e.g. 'The Hindu - Kochi' -> 'THE HINDU')."""
     base = edition_name.split(" - ")[0].strip() if " - " in edition_name else edition_name.strip()
     return base.upper()
+
+
+def extract_edition_label(edition_name: str) -> str:
+    """Extract human-friendly edition label (e.g. 'The Hindu - Kochi' -> 'Kochi edition')."""
+    label = edition_name.split(" - ", 1)[1].strip() if " - " in edition_name else edition_name.strip()
+    if "edition" not in label.lower():
+        return f"{label} edition"
+    return label
+
+
+def format_daily_checklist(rules: List[object], delivered_ids: set[str], date_str: str) -> str:
+    """Render the daily newspaper delivery status checklist in HTML format."""
+    grouped: Dict[str, List[object]] = {}
+    for rule in rules:
+        if not getattr(rule, "enabled", True):
+            continue
+        paper = extract_newspaper_name(rule.name)
+        grouped.setdefault(paper, []).append(rule)
+
+    lines = [f"📰 <b>Newspaper Status — {html.escape(date_str)}</b>"]
+    for paper, paper_rules in grouped.items():
+        lines.append("")
+        lines.append(f"<b>{html.escape(paper)}:-</b>")
+        for rule in paper_rules:
+            label = extract_edition_label(rule.name)
+            mark = "✅" if rule.id in delivered_ids else "❌"
+            lines.append(f"{html.escape(label)} {mark}")
+
+    return "\n".join(lines)
+
+
+def _parse_existing_checklist(text: str, rules: List[object]) -> set[str]:
+    """Recover already-delivered edition IDs from an existing checklist message."""
+    delivered: set[str] = set()
+    current_paper: Optional[str] = None
+    active_rules = [r for r in rules if getattr(r, "enabled", True)]
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.endswith(":-"):
+            current_paper = line[:-2].strip().upper()
+            continue
+        if line.endswith("✅"):
+            label_part = line[:-1].strip()
+            for rule in active_rules:
+                if current_paper and extract_newspaper_name(rule.name) != current_paper:
+                    continue
+                if extract_edition_label(rule.name).lower() == label_part.lower():
+                    delivered.add(rule.id)
+                    break
+
+    return delivered
+
+
+async def update_daily_checklist(
+    client: TelegramClient,
+    destination_entity: object,
+    rules: List[object],
+    checklist_state: Dict[str, object],
+    newly_delivered_id: Optional[str] = None,
+    newly_delivered_ids: Optional[set[str]] = None,
+) -> None:
+    """Post or edit today's pinned newspaper status checklist in the destination chat."""
+    lock = checklist_state.get("lock")
+    async def _sync() -> None:
+        today_str = datetime.now(IST).strftime("%d %b %Y")
+        header_prefix = f"📰 Newspaper Status — {today_str}"
+
+        if checklist_state.get("date") != today_str:
+            checklist_state["date"] = today_str
+            checklist_state["message_id"] = None
+            checklist_state["delivered_ids"] = set()
+            checklist_state["last_text"] = None
+
+            # Recover today's existing checklist if bot restarted
+            try:
+                recent = await client.get_messages(destination_entity, limit=20)
+                for msg in recent:
+                    msg_text = getattr(msg, "raw_text", "") or getattr(msg, "message", "") or ""
+                    if msg_text.startswith(header_prefix):
+                        checklist_state["message_id"] = msg.id
+                        checklist_state["delivered_ids"] = _parse_existing_checklist(msg_text, rules)
+                        break
+            except Exception as scan_err:
+                logger.debug("Checklist recovery scan skipped: %s", scan_err)
+
+        delivered_ids: set[str] = checklist_state["delivered_ids"]  # type: ignore[assignment]
+        if newly_delivered_id:
+            delivered_ids.add(newly_delivered_id)
+        if newly_delivered_ids:
+            delivered_ids.update(newly_delivered_ids)
+
+        if not delivered_ids:
+            return
+
+        rendered = format_daily_checklist(rules, delivered_ids, today_str)
+        if checklist_state.get("last_text") == rendered:
+            return
+
+        msg_id = checklist_state.get("message_id")
+        if msg_id:
+            try:
+                await client.edit_message(destination_entity, msg_id, rendered, parse_mode="html")
+                checklist_state["last_text"] = rendered
+                return
+            except MessageNotModifiedError:
+                checklist_state["last_text"] = rendered
+                return
+            except Exception as edit_err:
+                logger.warning("Could not edit checklist message %s: %s. Posting a new one.", msg_id, edit_err)
+
+        try:
+            sent_msg = await client.send_message(destination_entity, rendered, parse_mode="html")
+            checklist_state["message_id"] = sent_msg.id
+            checklist_state["last_text"] = rendered
+            try:
+                await client.pin_message(destination_entity, sent_msg.id, notify=False)
+            except Exception:
+                pass
+        except Exception as send_err:
+            logger.warning("Failed to send daily checklist: %s", send_err)
+
+    if isinstance(lock, asyncio.Lock):
+        async with lock:
+            await _sync()
+    else:
+        await _sync()
 
 
 def format_delivery_caption(
@@ -207,6 +340,8 @@ async def process_and_deliver_message(
     destination_entity: object,
     allow_cross_source: bool,
     delivery_state: Optional[Dict[str, object]] = None,
+    checklist_state: Optional[Dict[str, object]] = None,
+    update_checklist_now: bool = True,
 ) -> bool:
     """Evaluate, deduplicate, and deliver a single message document."""
     if not getattr(message, "media", None):
@@ -254,7 +389,7 @@ async def process_and_deliver_message(
         filename=filename,
     )
     newspaper_name = extract_newspaper_name(match.edition.name)
-    header_key = (newspaper_name, datetime.now(timezone.utc).date().isoformat())
+    header_key = (newspaper_name, datetime.now(IST).date().isoformat())
 
     async def _deliver() -> tuple[bool, Optional[str]]:
         if delivery_state is not None and delivery_state.get("last_header") != header_key:
@@ -336,6 +471,18 @@ async def process_and_deliver_message(
     except Exception as db_err:
         logger.error("Database record error: %s", db_err)
 
+    if delivery_success and checklist_state is not None:
+        if update_checklist_now:
+            await update_daily_checklist(
+                client=client,
+                destination_entity=destination_entity,
+                rules=filter_engine.rules,
+                checklist_state=checklist_state,
+                newly_delivered_id=match.edition.id,
+            )
+        else:
+            checklist_state.setdefault("pending_ids", set()).add(match.edition.id)  # type: ignore[union-attr]
+
     return delivery_success
 
 
@@ -348,6 +495,7 @@ async def catch_up_recent_messages(
     destination_entity: object,
     allow_cross_source: bool,
     delivery_state: Optional[Dict[str, object]] = None,
+    checklist_state: Optional[Dict[str, object]] = None,
     limit: int = 25,
 ) -> None:
     """Scan recent messages from each channel on startup to catch earlier editions."""
@@ -369,6 +517,8 @@ async def catch_up_recent_messages(
                     destination_entity=destination_entity,
                     allow_cross_source=allow_cross_source,
                     delivery_state=delivery_state,
+                    checklist_state=checklist_state,
+                    update_checklist_now=False,
                 )
                 if delivered:
                     total_caught += 1
@@ -376,6 +526,15 @@ async def catch_up_recent_messages(
             logger.warning("Catch-up scan error for '%s': %s", source_title, e)
 
     if total_caught > 0:
+        if checklist_state is not None:
+            pending: set[str] = checklist_state.pop("pending_ids", set())  # type: ignore[assignment]
+            await update_daily_checklist(
+                client=client,
+                destination_entity=destination_entity,
+                rules=filter_engine.rules,
+                checklist_state=checklist_state,
+                newly_delivered_ids=pending,
+            )
         logger.info("✅ Startup catch-up complete: Delivered %d newspaper editions from earlier!", total_caught)
     else:
         logger.info("Startup catch-up complete: All recent editions are already up to date.")
@@ -517,6 +676,13 @@ async def run_bot() -> None:
         "lock": asyncio.Lock(),
         "last_header": None,
     }
+    checklist_state: Dict[str, object] = {
+        "lock": asyncio.Lock(),
+        "date": None,
+        "message_id": None,
+        "delivered_ids": set(),
+        "last_text": None,
+    }
 
     # 8. Startup Catch-up Scan (catch any paper uploaded while offline)
     await catch_up_recent_messages(
@@ -528,6 +694,7 @@ async def run_bot() -> None:
         destination_entity=destination_entity,
         allow_cross_source=app_config.allow_duplicate_across_sources,
         delivery_state=delivery_state,
+        checklist_state=checklist_state,
         limit=20,
     )
 
@@ -551,6 +718,7 @@ async def run_bot() -> None:
             destination_entity=destination_entity,
             allow_cross_source=app_config.allow_duplicate_across_sources,
             delivery_state=delivery_state,
+            checklist_state=checklist_state,
         )
 
     logger.info("=" * 60)
