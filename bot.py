@@ -363,6 +363,11 @@ async def process_and_deliver_message(
         return False
 
     file_unique_id = str(message.document.id)
+    in_flight_key = (file_unique_id, match.edition.id)
+    in_flight: Optional[set] = delivery_state.get("in_flight") if delivery_state is not None else None  # type: ignore[assignment]
+    if in_flight is not None and in_flight_key in in_flight:
+        return False
+
     is_duplicate = await db.is_already_processed(
         file_unique_id=file_unique_id,
         edition_id=match.edition.id,
@@ -374,6 +379,9 @@ async def process_and_deliver_message(
     if is_duplicate:
         logger.debug("Duplicate skipped: Edition '%s' (file ID: %s)", match.edition.name, file_unique_id)
         return False
+
+    if in_flight is not None:
+        in_flight.add(in_flight_key)
 
     logger.info(
         "Match found! Delivering '%s' (file: %s) from '%s' via %s...",
@@ -470,6 +478,9 @@ async def process_and_deliver_message(
         )
     except Exception as db_err:
         logger.error("Database record error: %s", db_err)
+    finally:
+        if in_flight is not None:
+            in_flight.discard(in_flight_key)
 
     if delivery_success and checklist_state is not None:
         if update_checklist_now:
@@ -497,9 +508,11 @@ async def catch_up_recent_messages(
     delivery_state: Optional[Dict[str, object]] = None,
     checklist_state: Optional[Dict[str, object]] = None,
     limit: int = 25,
-) -> None:
-    """Scan recent messages from each channel on startup to catch earlier editions."""
-    logger.info("🔍 Running startup catch-up scan on recent channel messages...")
+    quiet: bool = False,
+) -> int:
+    """Scan recent messages from each channel to catch missed or earlier editions."""
+    if not quiet:
+        logger.info("🔍 Running startup catch-up scan on recent channel messages...")
     total_caught = 0
 
     for chat_id, entity in channel_entities.items():
@@ -535,9 +548,51 @@ async def catch_up_recent_messages(
                 checklist_state=checklist_state,
                 newly_delivered_ids=pending,
             )
-        logger.info("✅ Startup catch-up complete: Delivered %d newspaper editions from earlier!", total_caught)
-    else:
+        label = "Fallback poll" if quiet else "Startup catch-up"
+        logger.info("✅ %s complete: Delivered %d missed/earlier newspaper edition(s)!", label, total_caught)
+    elif not quiet:
         logger.info("Startup catch-up complete: All recent editions are already up to date.")
+
+    return total_caught
+
+
+async def poll_channels_periodically(
+    client: TelegramClient,
+    channel_entities: Dict[int, Union[Channel, Chat]],
+    monitored_titles: Dict[int, str],
+    filter_engine: FilterEngine,
+    db: Database,
+    destination_entity: object,
+    allow_cross_source: bool,
+    delivery_state: Dict[str, object],
+    checklist_state: Dict[str, object],
+    interval_seconds: int = 120,
+    limit: int = 40,
+) -> None:
+    """Periodic fallback poller in case Telethon drops channel updates (e.g. PersistentTimestampOutdatedError)."""
+    logger.info("🔄 Periodic fallback poller active (every %ds, last %d messages/channel)", interval_seconds, limit)
+    while True:
+        try:
+            await asyncio.sleep(interval_seconds)
+            if not client.is_connected():
+                continue
+            await catch_up_recent_messages(
+                client=client,
+                channel_entities=channel_entities,
+                monitored_titles=monitored_titles,
+                filter_engine=filter_engine,
+                db=db,
+                destination_entity=destination_entity,
+                allow_cross_source=allow_cross_source,
+                delivery_state=delivery_state,
+                checklist_state=checklist_state,
+                limit=limit,
+                quiet=True,
+            )
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning("Fallback poller error: %s", e)
 
 
 async def run_bot() -> None:
@@ -675,6 +730,7 @@ async def run_bot() -> None:
     delivery_state: Dict[str, object] = {
         "lock": asyncio.Lock(),
         "last_header": None,
+        "in_flight": set(),
     }
     checklist_state: Dict[str, object] = {
         "lock": asyncio.Lock(),
@@ -695,7 +751,7 @@ async def run_bot() -> None:
         allow_cross_source=app_config.allow_duplicate_across_sources,
         delivery_state=delivery_state,
         checklist_state=checklist_state,
-        limit=20,
+        limit=100,
     )
 
     # 9. Register Live Message Handler
@@ -721,12 +777,35 @@ async def run_bot() -> None:
             checklist_state=checklist_state,
         )
 
+    poller_task = asyncio.create_task(
+        poll_channels_periodically(
+            client=client,
+            channel_entities=channel_entities,
+            monitored_titles=monitored_titles,
+            filter_engine=filter_engine,
+            db=db,
+            destination_entity=destination_entity,
+            allow_cross_source=app_config.allow_duplicate_across_sources,
+            delivery_state=delivery_state,
+            checklist_state=checklist_state,
+            interval_seconds=120,
+            limit=40,
+        )
+    )
+
     logger.info("=" * 60)
     logger.info("🟢 Bot is now running and listening for PDF uploads 24/7!")
     logger.info("Matched editions will be sent directly to your destination.")
     logger.info("=" * 60)
 
-    await client.run_until_disconnected()
+    try:
+        await client.run_until_disconnected()
+    finally:
+        poller_task.cancel()
+        try:
+            await poller_task
+        except asyncio.CancelledError:
+            pass
 
 
 def main() -> None:
