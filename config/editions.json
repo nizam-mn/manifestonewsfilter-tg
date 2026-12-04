@@ -11,8 +11,9 @@
       "case_sensitive": false,
       "patterns": [
         "(THE[_\\s-]*)?HINDU.*(KOZHIKODE|CALICUT)",
-        "\\bTH\\b.*(KOZHIKODE|CALICUT)",
-        "(KOZHIKODE|CALICUT).*HINDU"
+        "(KOZHIKODE|CALICUT).*HINDU",
+        "(?<![A-Z0-9])TH(?![A-Z0-9]).*(KOZHIKODE|CALICUT)",
+        "(KOZHIKODE|CALICUT).*(?<![A-Z0-9])TH(?![A-Z0-9])"
       ],
       "include_keywords": [],
       "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
@@ -27,8 +28,9 @@
       "match_type": "regex",
       "patterns": [
         "(THE[_\\s-]*)?HINDU.*(KOCHI|COCHIN|ERNAKULAM)",
-        "\\bTH\\b.*(KOCHI|COCHIN|ERNAKULAM)",
-        "(KOCHI|COCHIN|ERNAKULAM).*HINDU"
+        "(KOCHI|COCHIN|ERNAKULAM).*HINDU",
+        "(?<![A-Z0-9])TH(?![A-Z0-9]).*(KOCHI|COCHIN|ERNAKULAM)",
+        "(KOCHI|COCHIN|ERNAKULAM).*(?<![A-Z0-9])TH(?![A-Z0-9])"
       ],
       "case_sensitive": false,
       "include_keywords": [],
@@ -46,7 +48,8 @@
       "patterns": [
         "(THE[_\\s-]*)?HINDU.*INTERNATIONAL",
         "INTERNATIONAL.*HINDU",
-        "\\bTH\\b.*INTERNATIONAL",
+        "(?<![A-Z0-9])TH(?![A-Z0-9]).*INTERNATIONAL",
+        "INTERNATIONAL.*(?<![A-Z0-9])TH(?![A-Z0-9])",
         "INTERNATIONAL[_\\s-]*EDITION"
       ],
       "include_keywords": [],
@@ -63,8 +66,9 @@
       "case_sensitive": false,
       "patterns": [
         "(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS.*(KOZHIKODE|CALICUT)",
-        "\\bNIE\\b.*(KOZHIKODE|CALICUT)",
-        "(KOZHIKODE|CALICUT).*\\bNIE\\b"
+        "(KOZHIKODE|CALICUT).*(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS",
+        "(?<![A-Z0-9])NIE(?![A-Z0-9]).*(KOZHIKODE|CALICUT)",
+        "(KOZHIKODE|CALICUT).*(?<![A-Z0-9])NIE(?![A-Z0-9])"
       ],
       "include_keywords": [],
       "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
@@ -80,8 +84,9 @@
       "case_sensitive": false,
       "patterns": [
         "(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS.*(KOCHI|COCHIN|ERNAKULAM)",
-        "\\bNIE\\b.*(KOCHI|COCHIN|ERNAKULAM)",
-        "(KOCHI|COCHIN|ERNAKULAM).*\\bNIE\\b"
+        "(KOCHI|COCHIN|ERNAKULAM).*(THE[_\\s-]*)?NEW[_\\s-]*INDIAN[_\\s-]*EXPRESS",
+        "(?<![A-Z0-9])NIE(?![A-Z0-9]).*(KOCHI|COCHIN|ERNAKULAM)",
+        "(KOCHI|COCHIN|ERNAKULAM).*(?<![A-Z0-9])NIE(?![A-Z0-9])"
       ],
       "include_keywords": [],
       "exclude_keywords": ["SUPPLEMENT", "WEEKLY", "MAGAZINE"],
