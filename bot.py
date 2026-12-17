@@ -6,7 +6,7 @@ Includes an embedded HTTP health-check server for Render / cloud deployment.
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import html
 import json
 import logging
@@ -497,6 +497,17 @@ async def process_and_deliver_message(
     return delivery_success
 
 
+def is_message_from_today_ist(message: object, today_ist: Optional[date] = None) -> bool:
+    """Return True if the Telegram message was posted today in IST (UTC+05:30)."""
+    msg_dt = getattr(message, "date", None)
+    if not isinstance(msg_dt, datetime):
+        return False
+    if msg_dt.tzinfo is None:
+        msg_dt = msg_dt.replace(tzinfo=timezone.utc)
+    target_date = today_ist or datetime.now(IST).date()
+    return msg_dt.astimezone(IST).date() == target_date
+
+
 async def catch_up_recent_messages(
     client: TelegramClient,
     channel_entities: Dict[int, Union[Channel, Chat]],
@@ -510,16 +521,19 @@ async def catch_up_recent_messages(
     limit: int = 25,
     quiet: bool = False,
 ) -> int:
-    """Scan recent messages from each channel to catch missed or earlier editions."""
+    """Scan recent messages from each channel to catch missed or earlier editions from today (IST)."""
     if not quiet:
-        logger.info("🔍 Running startup catch-up scan on recent channel messages...")
+        logger.info("🔍 Running startup catch-up scan on today's channel messages...")
     total_caught = 0
+    today_ist = datetime.now(IST).date()
 
     for chat_id, entity in channel_entities.items():
         source_title = monitored_titles.get(chat_id, str(chat_id))
         try:
             recent_messages = await client.get_messages(entity, limit=limit)
             for message in reversed(recent_messages):
+                if not is_message_from_today_ist(message, today_ist):
+                    continue
                 delivered = await process_and_deliver_message(
                     client=client,
                     message=message,
